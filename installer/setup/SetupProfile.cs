@@ -109,6 +109,14 @@ namespace AgentVpnGuard
             LegacyInstall.StopAndCopyData(notes);
             report(4, "Папка настроек…");
             PrepareDataDirectory();
+            SaveChoices(request, notes);
+            string firewallProblem = FirewallProblem();
+            SetupLog.Append("firewall: " + (firewallProblem ?? "ok"));
+            if (firewallProblem != null) notes.Add("Защита пока не работает: " + firewallProblem + ". Включи брандмауэр Windows — программа подхватит его сама.");
+        }
+
+        internal static void SaveChoices(InstallRequest request, List<string> notes)
+        {
             bool reset = request.Has(ResetSettingsKey);
             SetupLog.Append("reset settings: " + reset);
             AppSettings settings = reset ? new AppSettings() : LoadCurrent();
@@ -147,9 +155,6 @@ namespace AgentVpnGuard
             }
             SetupLog.Append("usage statistics: " + request.Has(UsageConsent.OptionKey));
             if (!settings.HasVpnAdapters) notes.Add("Адаптер VPN не указан — у Claude не будет сети, пока не выберешь его в настройках программы.");
-            string firewallProblem = FirewallProblem();
-            SetupLog.Append("firewall: " + (firewallProblem ?? "ok"));
-            if (firewallProblem != null) notes.Add("Защита пока не работает: " + firewallProblem + ". Включи брандмауэр Windows — программа подхватит его сама.");
         }
 
         public static void AfterExtract(InstallRequest request, Action<int, string> report, List<string> notes)

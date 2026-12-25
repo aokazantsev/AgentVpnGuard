@@ -18,10 +18,7 @@ namespace AgentVpnGuard
         private static readonly string[] LegacyFiles = { LegacyExecutableName, LegacyExecutableName + ".config", AppIdentity.UninstallerName, "README.md", "LICENSE", "CHANGELOG.md" };
         private static readonly string[] DataFiles = { "settings.txt", "crash-reports-consent.txt", "log.txt", "log.old.txt" };
 
-        private static string DataDirectory
-        {
-            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), AppIdentity.LegacyName); }
-        }
+        private static readonly string DataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), AppIdentity.LegacyName);
 
         public static string SettingsPath
         {

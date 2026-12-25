@@ -4,3 +4,4 @@ AgentVpnGuard.exe.config
 Uninstall.exe
 installer/obj/
 dist/
+tests/obj/

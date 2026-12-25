@@ -20,10 +20,7 @@ namespace AgentVpnGuard
         public const string AutostartDelay = "PT0S";
         public static readonly string[] PayloadFiles = { ExecutableName, ExecutableName + ".config", UninstallerName, "README.md", "LICENSE", "CHANGELOG.md" };
 
-        public static string DataDirectory
-        {
-            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), Name); }
-        }
+        public static readonly string DataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), Name);
 
         public static string DefaultInstallDirectory
         {
