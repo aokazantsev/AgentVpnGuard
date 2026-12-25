@@ -18,6 +18,15 @@ namespace AgentVpnGuard
         public readonly List<string> Interfaces = new List<string>();
         public readonly List<string> AppliedInterfaces = new List<string>();
 
+        public string Mode
+        {
+            get
+            {
+                if (RemoveAll) return "remove all";
+                return VerifyOnly ? "verify" : "sync";
+            }
+        }
+
         public void Save(string path)
         {
             var file = new KeyValueFile();

@@ -18,8 +18,9 @@ namespace AgentVpnGuard
         private static string dataDirectory;
         private static string legacyDirectory;
 
-        private static int Main()
+        private static int Main(string[] args)
         {
+            if (args.Length == 3 && args[0] == FirewallWorker.Argument) return FakeWorker(args[1], args[2]);
             sandbox = Path.Combine(Path.GetTempPath(), "AgentVpnGuardTests-" + Guid.NewGuid().ToString("N"));
             dataDirectory = Path.Combine(sandbox, "data");
             legacyDirectory = Path.Combine(sandbox, "legacy");
@@ -58,6 +59,8 @@ namespace AgentVpnGuard
                 AppIdentity.DataDirectory,
                 AppSettings.FilePath,
                 LegacyInstall.SettingsPath,
+                AppLog.FilePath,
+                Private(typeof(AppLog), "PreviousFilePath"),
                 SetupLog.FilePath,
                 SetupLog.PreviousFilePath,
                 Private(typeof(CrashReportConsent), "FilePath"),
@@ -101,7 +104,10 @@ namespace AgentVpnGuard
                 ProfileUnreadableSettings,
                 ProfileFieldNotReadAtOpen,
                 ProfileEmptyAdapterNote,
-                ProfileWriteFailures
+                ProfileWriteFailures,
+                FirewallSteps,
+                FirewallFailureDetails,
+                FirewallWorkerFailureLog
             };
             foreach (Action test in tests)
             {
@@ -644,6 +650,128 @@ namespace AgentVpnGuard
             Check(notes.Count == 1 && notes[0].StartsWith("Адаптер VPN не указан"), "empty adapter: note");
             Check(!AppSettings.Load().HasVpnAdapters, "empty adapter: saved empty");
             Check(Save(Request("Forti")).Count == 0, "adapter given: no note");
+        }
+
+        private static void FirewallSteps()
+        {
+            string result = Path.Combine(dataDirectory, "fw-1.result");
+            string path = FirewallTrail.PathFor(result);
+            Check(path == Path.Combine(dataDirectory, "fw-1.steps"), "steps file next to the result");
+            Check(FirewallTrail.Read(path).Count == 0, "no steps file: empty");
+            Directory.CreateDirectory(dataDirectory);
+            FirewallTrail.Step("before the worker sets a file");
+            Check(!File.Exists(path), "no file set: nothing written");
+            FirewallTrail.FilePath = path;
+            try
+            {
+                FirewallTrail.Step("first");
+                FirewallTrail.Step("interfaces Ethernet | Адаптер");
+                List<string> steps = FirewallTrail.Read(path);
+                Check(steps.Count == 2 && steps[0].EndsWith(" first") && steps[1].EndsWith(" interfaces Ethernet | Адаптер"), "steps are kept in order");
+                using (Lock(path, FileShare.None))
+                {
+                    FirewallTrail.Step("busy");
+                    Check(FirewallTrail.Read(path)[0].StartsWith("steps not read"), "busy steps file: reason instead of steps");
+                }
+                Check(FirewallTrail.Read(path).Count == 2, "a step that cannot be written is dropped silently");
+            }
+            finally
+            {
+                FirewallTrail.FilePath = null;
+            }
+        }
+
+        private static void FirewallFailureDetails()
+        {
+            var request = new FirewallRequest();
+            request.Interfaces.AddRange(new[] { "Ethernet", "Fortinet" });
+            request.AppliedInterfaces.AddRange(new[] { "Ethernet", "Old" });
+            var present = new List<string> { "ethernet", "Wi-Fi" };
+            var started = new DateTime(2026, 12, 25, 8, 0, 10, DateTimeKind.Utc);
+            var steps = new List<string> { "opening policy", "enabling" };
+            string text = string.Join("\n", FirewallFailure.Describe(request, "reason text", 255, started, TimeSpan.FromSeconds(1.25),
+                started.AddSeconds(-4), started.AddSeconds(-4), started.AddSeconds(0.5), present, steps).ToArray());
+            Check(text.Contains("mode=sync, pid=255 (0xff), ran 1.3 s") || text.Contains("mode=sync, pid=255 (0xff), ran 1.2 s"), "mode, pid and duration: " + text);
+            Check(text.Contains("network changed 4.0 s before start, VPN lost 0.5 s after start"), "moments: " + text);
+            Check(text.Contains("interfaces requested: Ethernet | Fortinet"), "requested list");
+            Check(text.Contains("interfaces applied before: Ethernet | Old"), "applied list");
+            Check(text.Contains("adapters now: ethernet | Wi-Fi"), "present list");
+            Check(text.Contains("requested but gone: Fortinet; applied before but gone: Old; present but not requested: Wi-Fi"), "differences: " + text);
+            Check(text.EndsWith("fw failure: steps: 2\nfw failure:   opening policy\nfw failure:   enabling"), "steps: " + text);
+            Check(text.StartsWith("fw failure: reason text\n"), "reason first: " + text);
+            string again = FirewallFailure.Describe(request, "r", 1, started, TimeSpan.Zero,
+                started.AddSeconds(-4), started.AddSeconds(2), DateTime.MinValue, present, steps)[1];
+            Check(again.Contains("network changed 4.0 s before start and again 2.0 s after start"), "change during the run: " + again);
+            request.VerifyOnly = true;
+            var many = new List<string>();
+            for (int i = 1; i <= 45; i++) many.Add("step" + i);
+            List<string> lines = FirewallFailure.Describe(request, "r", 1, started, TimeSpan.Zero, DateTime.MinValue, DateTime.MinValue, DateTime.MinValue, present, many);
+            Check(lines[1].Contains("mode=verify") && lines[1].Contains("network changed never, VPN lost never"), "verify mode, no moments");
+            Check(lines.Exists(line => line.EndsWith("steps: 45, last 40")), "long trail is counted");
+            Check(!lines.Exists(line => line.EndsWith(" step5")) && lines.Exists(line => line.EndsWith(" step6")) && lines[lines.Count - 1].EndsWith(" step45"), "only the last 40 steps");
+            request.RemoveAll = true;
+            Check(request.Mode == "remove all", "remove all mode");
+            Check(FirewallFailure.Join(new List<string>()) == "-", "empty list is a dash");
+            Check(FirewallFailure.AbsentNow(new List<string> { "No such adapter" }) == "No such adapter", "absent adapter is named");
+            Check(FirewallFailure.AbsentNow(FirewallFailure.PresentAdapters()) == "-", "present adapters are not absent");
+        }
+
+        private static int FakeWorker(string requestPath, string resultPath)
+        {
+            FirewallRequest request = FirewallRequest.Load(requestPath);
+            FirewallTrail.FilePath = FirewallTrail.PathFor(resultPath);
+            FirewallTrail.Step("fake step of " + request.Executables[0]);
+            if (request.Executables[0] == "crash") Environment.Exit(unchecked((int)0xC0000374));
+            if (request.Executables[0] == "silent") return 0;
+            new FirewallSyncResult().Save(resultPath);
+            return 0;
+        }
+
+        private static string RunFake(string behavior)
+        {
+            var request = new FirewallRequest();
+            request.Executables.Add(behavior);
+            request.Interfaces.Add("No such adapter");
+            string failure = null;
+            using (var done = new ManualResetEvent(false))
+            {
+                FirewallClient.RunAsync(request, (result, problem) =>
+                {
+                    failure = problem;
+                    done.Set();
+                });
+                Check(done.WaitOne(30000), behavior + " worker finished");
+            }
+            return failure;
+        }
+
+        private static string Log()
+        {
+            return File.Exists(AppLog.FilePath) ? File.ReadAllText(AppLog.FilePath) : "";
+        }
+
+        private static void FirewallWorkerFailureLog()
+        {
+            Check(RunFake("ok") == null, "successful worker: no failure");
+            Check(Log() == "", "successful worker: nothing in the log: " + Log());
+            string failure = RunFake("crash");
+            Check(failure != null && failure.Contains("0xC0000374"), "crashed worker: code in the reason: " + failure);
+            string log = Log();
+            Check(log.Contains("fw failure: mode=sync, pid="), "crash: process id: " + log);
+            Check(log.Contains("fw failure: " + failure), "crash: reason in the block");
+            Check(log.Contains("requested but gone: No such adapter"), "crash: vanished adapter named");
+            Check(log.Contains("fake step of crash"), "crash: steps of the dead process");
+            Check(!log.Contains("fw after failure"), "first failure: no recovery line");
+            Check(Directory.GetFiles(dataDirectory, "fw-*").Length == 0, "crash: request, result and steps removed");
+            Check(RunFake("silent") != null, "worker without result is a failure");
+            log = Log();
+            Check(log.Contains("fake step of silent"), "no result: steps logged");
+            Check(log.Contains("fw after failure: next sync failed too "), "second failure in a row: " + log);
+            Check(RunFake("ok") == null, "recovery");
+            Check(Log().Contains("fw after failure: next sync succeeded "), "recovery is logged");
+            int length = Log().Length;
+            Check(RunFake("ok") == null && Log().Length == length, "after recovery the log stays quiet");
+            Check(Directory.GetFiles(dataDirectory, "fw-*").Length == 0, "no worker files left");
         }
 
         private static void ProfileWriteFailures()

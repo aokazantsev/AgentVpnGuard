@@ -110,11 +110,13 @@ namespace AgentVpnGuard
 
         private void OnNetworkChanged(object sender, EventArgs e)
         {
+            NetworkClock.ChangedUtc = DateTime.UtcNow;
             RefreshSoon();
         }
 
         private void OnNetworkAvailabilityChanged(object sender, NetworkAvailabilityEventArgs e)
         {
+            NetworkClock.ChangedUtc = DateTime.UtcNow;
             RefreshSoon();
         }
 

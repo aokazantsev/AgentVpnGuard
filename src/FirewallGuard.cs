@@ -24,12 +24,12 @@ namespace AgentVpnGuard
         public static FirewallSyncResult Sync(FirewallRequest request)
         {
             var result = new FirewallSyncResult();
-            AppLog.Trace("fw: opening policy");
+            FirewallTrail.Step("opening policy");
             dynamic policy = OpenPolicy();
-            AppLog.Trace("fw: reading rules");
+            FirewallTrail.Step("reading rules");
             dynamic rules = policy.Rules;
             Dictionary<string, dynamic> existing = OwnRules(rules);
-            AppLog.Trace("fw: own rules " + existing.Count);
+            FirewallTrail.Step("own rules " + existing.Count);
 
             List<string> interfaces = request.Interfaces;
             var desiredNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -40,25 +40,27 @@ namespace AgentVpnGuard
                 desiredNames.Add(name);
                 dynamic rule;
                 bool isNew = !existing.TryGetValue(name, out rule);
+                if (!isNew) FirewallTrail.Step("comparing rule for " + executable);
                 if (!isNew && Matches(rule, executable, interfaces)) continue;
-                AppLog.Trace("fw: " + (isNew ? "adding" : "repairing") + " rule for " + executable + ", interfaces " + interfaces.Count);
+                FirewallTrail.Step((isNew ? "adding" : "repairing") + " rule for " + executable + ", interfaces " + interfaces.Count);
                 try
                 {
                     if (isNew) rule = NewRule(name);
                     Configure(rule, executable);
-                    AppLog.Trace("fw: interfaces " + string.Join(" | ", interfaces));
+                    FirewallTrail.Step("interfaces " + FirewallFailure.Join(interfaces));
+                    FirewallTrail.Step("absent now: " + FirewallFailure.AbsentNow(interfaces));
                     bool interfacesSet = TrySetInterfaces(rule, interfaces);
                     if (!interfacesSet)
                     {
                         result.Errors.Add("Windows не принял список адаптеров для " + executable);
-                        AppLog.Trace("fw: blocking all adapters for " + executable);
+                        FirewallTrail.Step("blocking all adapters for " + executable);
                         TrySetInterfaces(rule, new List<string>());
                     }
-                    AppLog.Trace("fw: enabling");
+                    FirewallTrail.Step("enabling");
                     rule.Enabled = true;
                     if (isNew)
                     {
-                        AppLog.Trace("fw: rules.Add");
+                        FirewallTrail.Step("rules.Add");
                         rules.Add(rule);
                         result.Added++;
                     }
@@ -80,7 +82,7 @@ namespace AgentVpnGuard
             foreach (string name in existing.Keys)
             {
                 if (desiredNames.Contains(name)) continue;
-                AppLog.Trace("fw: removing " + name);
+                FirewallTrail.Step("removing " + name);
                 try
                 {
                     rules.Remove(name);
@@ -92,17 +94,19 @@ namespace AgentVpnGuard
                 }
             }
             result.AppliedInterfaces.AddRange(interfaces);
-            AppLog.Trace("fw: sync done, added " + result.Added + ", repaired " + result.Repaired + ", removed " + result.Removed + ", errors " + result.Errors.Count);
+            FirewallTrail.Step("sync done, added " + result.Added + ", repaired " + result.Repaired + ", removed " + result.Removed + ", errors " + result.Errors.Count);
             return result;
         }
 
         public static FirewallSyncResult Verify(FirewallRequest request)
         {
             var result = new FirewallSyncResult();
+            FirewallTrail.Step("opening policy");
             dynamic rules = OpenPolicy().Rules;
             foreach (string executable in request.Executables)
             {
                 dynamic rule;
+                FirewallTrail.Step("verifying rule for " + executable);
                 try
                 {
                     rule = rules.Item(RuleName(executable));
@@ -124,7 +128,7 @@ namespace AgentVpnGuard
 
         public static void AddPolicyProblems(FirewallSyncResult result)
         {
-            AppLog.Trace("fw: reading policy state");
+            FirewallTrail.Step("reading policy state");
             object policy = OpenPolicy();
             Type type = policy.GetType();
             object state = type.InvokeMember("LocalPolicyModifyState", BindingFlags.GetProperty, null, policy, null);
@@ -141,7 +145,7 @@ namespace AgentVpnGuard
             {
                 dynamic rules = OpenPolicy().Rules;
                 Dictionary<string, dynamic> own = OwnRules(rules);
-                AppLog.Trace("fw: remove pass " + pass + ", own rules " + own.Count);
+                FirewallTrail.Step("remove pass " + pass + ", own rules " + own.Count);
                 if (own.Count == 0) return result;
                 foreach (string name in own.Keys)
                 {
@@ -164,7 +168,7 @@ namespace AgentVpnGuard
 
         private static dynamic NewRule(string name)
         {
-            AppLog.Trace("fw: creating rule object");
+            FirewallTrail.Step("creating rule object");
             dynamic rule = Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FWRule", true));
             rule.Name = name;
             return rule;
@@ -172,20 +176,20 @@ namespace AgentVpnGuard
 
         private static void Configure(dynamic rule, string executable)
         {
-            AppLog.Trace("fw: description");
+            FirewallTrail.Step("description");
             rule.Description = "Claude выходит в сеть только через VPN. Создано " + AppIdentity.Name + ", не править вручную.";
-            AppLog.Trace("fw: application");
+            FirewallTrail.Step("application");
             rule.ApplicationName = executable;
-            AppLog.Trace("fw: protocol, direction, action");
+            FirewallTrail.Step("protocol, direction, action");
             rule.Protocol = ProtocolAny;
             rule.RemoteAddresses = AnyAddress;
             rule.LocalAddresses = AnyAddress;
             rule.InterfaceTypes = AllInterfaceTypes;
             rule.Direction = DirectionOut;
             rule.Action = ActionBlock;
-            AppLog.Trace("fw: profiles");
+            FirewallTrail.Step("profiles");
             rule.Profiles = ProfilesAll;
-            AppLog.Trace("fw: grouping");
+            FirewallTrail.Step("grouping");
             rule.Grouping = AppIdentity.FirewallGroup;
         }
 
@@ -223,7 +227,7 @@ namespace AgentVpnGuard
                     && (int)rule.Protocol == ProtocolAny
                     && ((int)rule.Profiles & ProfilesAll) == ProfilesAll
                     && string.Equals(application, executable, StringComparison.OrdinalIgnoreCase)
-                    && SameInterfaces(rule.Interfaces, interfaces);
+                    && SameInterfaces(rule, interfaces);
             }
             catch (COMException)
             {
@@ -231,8 +235,10 @@ namespace AgentVpnGuard
             }
         }
 
-        private static bool SameInterfaces(object actual, List<string> expected)
+        private static bool SameInterfaces(dynamic rule, List<string> expected)
         {
+            FirewallTrail.Step("reading rule interfaces");
+            object actual = rule.Interfaces;
             var actualNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var array = actual as Array;
             if (array != null)
@@ -242,6 +248,7 @@ namespace AgentVpnGuard
                     if (item != null) actualNames.Add(item.ToString());
                 }
             }
+            FirewallTrail.Step("rule interfaces " + FirewallFailure.Join(new List<string>(actualNames)));
             return actualNames.SetEquals(expected);
         }
 

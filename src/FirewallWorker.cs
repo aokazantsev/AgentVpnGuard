@@ -14,7 +14,8 @@ namespace AgentVpnGuard
             if (args.Length != 3) return BadArguments;
             FirewallRequest request = FirewallRequest.Load(args[1]);
             AppLog.TraceEnabled = request.Trace;
-            AppLog.Trace("fw worker: " + Mode(request) + ", executables " + request.Executables.Count);
+            FirewallTrail.FilePath = FirewallTrail.PathFor(args[2]);
+            FirewallTrail.Step("worker: " + request.Mode + ", executables " + request.Executables.Count);
             FirewallSyncResult result;
             try
             {
@@ -36,15 +37,10 @@ namespace AgentVpnGuard
             {
                 result = Unavailable(error);
             }
+            FirewallTrail.Step("saving result");
             result.Save(args[2]);
-            AppLog.Trace("fw worker: done");
+            FirewallTrail.Step("worker done");
             return Succeeded;
-        }
-
-        private static string Mode(FirewallRequest request)
-        {
-            if (request.RemoveAll) return "remove all";
-            return request.VerifyOnly ? "verify" : "sync";
         }
 
         private static FirewallSyncResult Unavailable(Exception error)

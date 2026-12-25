@@ -362,6 +362,7 @@ namespace AgentVpnGuard
             }
             if (!vpnUp && wasVpnUp)
             {
+                NetworkClock.VpnLostUtc = now;
                 session++;
                 freshProbePin = null;
                 probeOutcome = null;
